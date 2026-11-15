@@ -1,0 +1,6 @@
+.note-motion-layer { position: fixed; inset: 0; z-index: 130; pointer-events: none; overflow: hidden; }
+.note-exit-flight { position: absolute; pointer-events: none; transform-origin: center; }
+.note-exit-face { overflow: hidden; animation: none; pointer-events: none; box-shadow: 0 5px 20px #20212424; }
+.note-exit-face .card-actions, .note-exit-face .editor-toolbar, .note-exit-face .select-note, .note-exit-face .card-pin { visibility: hidden; }
+.note-exit-destination { position: absolute; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: #f1f3f4; color: #5f6368; box-shadow: 0 2px 8px #20212420; }
+@media (prefers-reduced-motion: reduce) { .note-motion-layer { display: none; } }

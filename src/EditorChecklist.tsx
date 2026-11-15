@@ -6,6 +6,7 @@ import type { Item, Note } from './core/types';
 import { checklistGroups } from './core/checklist';
 import MarkdownField from './MarkdownField';
 import NewChecklistItem from './NewChecklistItem';
+import { useLayoutMotion } from './useMotion';
 import './checklist.css';
 
 const INDENT = 40;
@@ -112,6 +113,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
   const [announcement, setAnnouncement] = useState('');
   const [composingItemId, setComposingItemId] = useState<string>();
   const ref = useRef<HTMLDivElement>(null);
+  const { capture: captureRows, cancel: cancelMotion } = useLayoutMotion(ref, '[data-check-row]', 'data-check-row');
   const noteRef = useRef(note); noteRef.current = note;
   const dragRef = useRef<Drag | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -163,6 +165,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
     setPreview(null);
     if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
     if (target) {
+      captureRows();
       store.vault.moveItemRelative(drag.itemId, target.id, target.placement, target.parentId);
       const items = store.vault.getItems(noteRef.current.id);
       const parent = target.parentId && items.find(item => item.id === target.parentId);
@@ -222,6 +225,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
 
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, item: Item) => {
     if (disabled || event.button !== 0 || !event.isPrimary || dragRef.current) return;
+    cancelMotion();
     event.preventDefault(); event.stopPropagation();
     const handle = event.currentTarget;
     const group = handle.closest<HTMLElement>('[data-check-group]')!;
@@ -250,7 +254,9 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
 
   const indent = (item: Item, outdent: boolean) => {
     const previousFamily = groups.find(group => group.root.id === item.id || group.children.some(child => child.id === item.id))!;
+    captureRows();
     const changed = outdent ? store.vault.outdentItem(item.id) : store.vault.indentItem(item.id);
+    if (!changed) cancelMotion();
     if (changed) {
       const family = checklistGroups(store.vault.getItems(note.id)).find(group => group.root.id === item.id || group.children.some(child => child.id === item.id))!;
       setAnnouncement(family.root.id === item.id ? `${item.text || 'List item'} moved to the top level.` : `${item.text || 'List item'} nested under ${family.root.text || 'an empty item'}.`);
@@ -271,6 +277,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           event.preventDefault(); event.stopPropagation();
           if (dragRef.current) return;
+          captureRows();
           store.vault.moveItem(item.id, event.key === 'ArrowUp' ? -1 : 1);
           setAnnouncement(`Moved ${item.text || 'list item'} ${event.key === 'ArrowUp' ? 'up' : 'down'}.`);
         }
@@ -293,7 +300,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
           if (index > 0) setFocusRequest({ id: group[index - 1].id, kind: 'text' });
           else ref.current?.querySelector<HTMLInputElement>('.new-item input')?.focus();
         }
-        if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { event.preventDefault(); store.vault.moveItem(item.id, event.key === 'ArrowUp' ? -1 : 1); }
+        if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { event.preventDefault(); captureRows(); store.vault.moveItem(item.id, event.key === 'ArrowUp' ? -1 : 1); }
       },
   };
   const renderRow = ({ item, root }: typeof rows[number]) => item.id === composingItemId ? null : <ChecklistRow key={item.id} item={item} root={root} disabled={disabled} preview={preview} actions={actions} />;

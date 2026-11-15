@@ -19,6 +19,9 @@ async function create(page: Page, title: string, body: string, item: string) {
 }
 
 async function drag(page: Page, dialog: Locator, text: string, target: string, side: 'before' | 'after') {
+  // Raw pointer coordinates must be read after the preceding move settles.
+  await dialog.getByRole('button', { name: `Reorder ${text}`, exact: true }).click({ trial: true });
+  await row(dialog, target).click({ trial: true });
   const start = (await dialog.getByRole('button', { name: `Reorder ${text}`, exact: true }).boundingBox())!;
   const end = (await row(dialog, target).boundingBox())!;
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);

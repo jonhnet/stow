@@ -392,6 +392,7 @@ test('touch horizontal gestures nest and outdent long wrapping text without togg
     }
     await touchDrag('nested');
     await expect(row(dialog, text)).toHaveClass(/is-child/);
+    await row(dialog, text).getByRole('checkbox').click({ trial: true });
     const parentBox = await row(dialog, 'Parent').getByRole('checkbox').boundingBox();
     const childBox = await row(dialog, text).getByRole('checkbox').boundingBox();
     expect(childBox!.x).toBeGreaterThan(parentBox!.x + parentBox!.width);

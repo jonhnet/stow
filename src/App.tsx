@@ -42,10 +42,14 @@ import { installStow, useInstallable } from './install';
 import { copyNotes, downloadNotes } from './noteExport';
 import { useCurrentSearch } from './useCurrentSearch';
 import { navigateNoteFields } from './textNavigation';
+import { useLayoutMotion } from './useMotion';
+import { useNoteExitMotion } from './useNoteExitMotion';
 import './styles.css';
 import './markdown.css';
 
 type View = 'notes' | 'archive' | 'trash';
+type NoteMeta = Parameters<typeof store.vault.setNoteMeta>[1];
+type ChangeNoteMeta = (ids: readonly string[], patch: NoteMeta) => void;
 const macShortcuts = /Mac|iPhone|iPad/.test(navigator.platform);
 const undoShortcut = macShortcuts ? 'Cmd+Z' : 'Ctrl+Z';
 const redoShortcut = macShortcuts ? 'Cmd+Shift+Z' : 'Ctrl+Shift+Z or Ctrl+Y';
@@ -93,7 +97,7 @@ function ColorPicker({ anchor, value, onChange, onClose }: { anchor: React.RefOb
   </div>;
 }
 
-const NoteCard = memo(function NoteCard({ note, labels, onOpen, selected, selecting, onSelect, onDelete }: { note: Note; labels: readonly Label[]; onOpen: (id: string) => void; selected: boolean; selecting: boolean; onSelect: (id: string) => void; onDelete: (note: Note) => void }) {
+const NoteCard = memo(function NoteCard({ note, labels, onOpen, selected, selecting, onSelect, onDelete, onMeta }: { note: Note; labels: readonly Label[]; onOpen: (id: string) => void; selected: boolean; selecting: boolean; onSelect: (id: string) => void; onDelete: (note: Note) => void; onMeta: ChangeNoteMeta }) {
   const [palette, setPalette] = useState(false);
   const paletteRef = useRef<HTMLDivElement>(null);
   const activeItems = checklistGroups(note.items)
@@ -101,7 +105,7 @@ const NoteCard = memo(function NoteCard({ note, labels, onOpen, selected, select
   const visibleItems = activeItems.slice(0, 7);
   const completed = note.items.filter(i => i.checked).length;
   const body = note.body;
-  const mutate = (patch: Parameters<typeof store.vault.setNoteMeta>[1]) => store.vault.setNoteMeta(note.id, patch);
+  const mutate = (patch: NoteMeta) => onMeta([note.id], patch);
   return <article className={`note-card ${selected ? 'selected' : ''} ${selecting ? 'selecting' : ''}`} style={{ backgroundColor: noteColor(note.color) }} tabIndex={0} aria-keyshortcuts={selecting ? undefined : "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"} aria-description={selecting ? "Select or deselect this note." : "Drag to reorder, or use Alt with arrow keys. Enter opens this note."} aria-label={`Open note: ${note.title || 'Untitled note'}`} onClick={() => { selecting ? onSelect(note.id) : onOpen(note.id); }} onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selecting ? onSelect(note.id) : onOpen(note.id); } }}>
     <button disabled={store.sharedPage} type="button" className={`select-note ${selected ? 'is-selected' : ''}`} aria-label={selected ? 'Deselect note' : 'Select note'} aria-pressed={selected} onClick={e => { e.stopPropagation(); onSelect(note.id); }}>{selected && <Check size={16} />}</button>
     {note.images.length > 0 && <div className="card-images">{note.images.slice(0, 2).map(img => <NoteImage key={img.id} attachment={img} zoomable={false} />)}</div>}
@@ -147,9 +151,9 @@ function NewNoteLauncher({ onCreate }: { onCreate: (note: NewNote) => void }) {
 }
 
 
-function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: closeNote, onError, onRestore, onUndoRedo, onDelete, onShare }: {
+function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: closeNote, onError, onRestore, onUndoRedo, onDelete, onShare, onMeta }: {
   note?: Note; initial?: NewNote; onCreated: (id: string) => void; labels: readonly Label[]; onClose: () => void;
-  onError: (message: string) => void; onRestore: (id: string) => void; onShare: (note: Note) => void; onUndoRedo: (kind: 'undo' | 'redo') => void; onDelete: (note: Note) => void;
+  onError: (message: string) => void; onRestore: (id: string) => void; onShare: (note: Note) => void; onUndoRedo: (kind: 'undo' | 'redo') => void; onDelete: (note: Note) => void; onMeta: ChangeNoteMeta;
 }) {
   const { canUndo, canRedo } = useStow();
   // A blank view is local to this editor; the first mutation creates the ordinary vault note.
@@ -245,7 +249,7 @@ function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: clos
     }
   };
   return <div ref={backdrop} className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <div ref={dialog} {...boundaries.events} className="note-editor" style={{ backgroundColor: noteColor(note.color) }} role="dialog" aria-modal="true" aria-label={showingHistory ? 'Version history' : 'Edit note'} tabIndex={-1} onKeyDown={keyDown} onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void addImages(e.clipboardData.files); } }} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void addImages(e.dataTransfer.files); }}>
+    <div ref={dialog} data-editing-note={note.id} {...boundaries.events} className="note-editor" style={{ backgroundColor: noteColor(note.color) }} role="dialog" aria-modal="true" aria-label={showingHistory ? 'Version history' : 'Edit note'} tabIndex={-1} onKeyDown={keyDown} onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void addImages(e.clipboardData.files); } }} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void addImages(e.dataTransfer.files); }}>
       {showingHistory ? <NoteHistory note={note} onBack={backToNote} onRestore={onRestore} onError={onError} /> : <>
       <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={e => { const files = Array.from(e.currentTarget.files || []); e.currentTarget.value = ''; void addImages(files); }} />
       <div className="editor-scroll" onClick={event => {
@@ -259,7 +263,7 @@ function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: clos
         const source = event.currentTarget.querySelector<HTMLTextAreaElement>('textarea.editor-body');
         source?.setSelectionRange(source.value.length, source.value.length);
       }}>
-        {note.trashed && <div className="trash-banner">This note is in the trash.<button onClick={() => { store.vault.setNoteMeta(note.id, { trashed: false }); }}>Restore</button></div>}
+        {note.trashed && <div className="trash-banner">This note is in the trash.<button onClick={() => { onMeta([note.id], { trashed: false }); }}>Restore</button></div>}
         <section className="editor-section">
           {note.images.length > 0 && <div className="editor-images">{note.images.map(img => <NoteImage key={img.id} attachment={img} onRemove={note.trashed ? undefined : () => store.vault.removeAttachment(img.id)} />)}</div>}
           <SharedParticipants note={note} /><div className="editor-title-row"><AutoTextarea data-note-field className="title-input" placeholder="Title" aria-label="Note title" value={note.title} disabled={note.trashed || !!note.sharing?.loading} onChange={e => { const value = e.currentTarget.value; store.vault.setNoteText(ensureNote(), 'title', value); }} />{!note.trashed && <IconButton data-editor-pin tabIndex={-1} disabled={store.sharedPage} label={note.pinned ? 'Unpin note' : 'Pin note'} onClick={() => store.vault.setNoteMeta(ensureNote(), { pinned: !note.pinned })}><Pin size={22} fill={note.pinned ? 'currentColor' : 'none'} /></IconButton>}</div>
@@ -278,7 +282,7 @@ function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: clos
         {!note.trashed && <>{!store.sharedPage && <LabelPicker labels={labels} selected={note.labels} onToggle={(name, present) => store.vault.setNoteLabel(ensureNote(), name, present)} onOpen={() => { setPalette(false); setMenu(false); }} />}<div className="palette-anchor" ref={paletteRef}><IconButton disabled={store.sharedPage} label="Background color" aria-expanded={palette} onClick={() => { setPalette(!palette); setMenu(false); }}><Palette size={18} /></IconButton>{palette && <ColorPicker anchor={paletteRef} value={note.color} onChange={color => store.vault.setNoteMeta(ensureNote(), { color })} onClose={() => setPalette(false)} />}</div>
           <IconButton label="Add image" disabled={IS_DEMO || !!note.sharing?.loading} title={IS_DEMO ? DEMO_IMAGE_MESSAGE : undefined} onClick={() => fileRef.current?.click()}><ImagePlus size={18} /></IconButton>
           {note.kind === 'text' && <IconButton label="Add checklist" disabled={!!note.sharing?.loading} onClick={() => { focusNewItem.current = true; store.vault.setNoteMeta(ensureNote(), { kind: 'checklist' }); }}><CheckSquare size={18} /></IconButton>}
-          <IconButton disabled={store.sharedPage || !note.id} label={note.archived ? 'Unarchive note' : 'Archive note'} onClick={() => { store.vault.setNoteMeta(note.id, { archived: !note.archived }); onClose(); }}>{note.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}</IconButton>
+          <IconButton disabled={store.sharedPage || !note.id} label={note.archived ? 'Unarchive note' : 'Archive note'} onClick={() => { onMeta([note.id], { archived: !note.archived }); onClose(); }}>{note.archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}</IconButton>
         </>}
         <div className="menu-anchor" ref={menuRef}><IconButton label="More note actions" aria-expanded={menu} onClick={() => { setMenu(!menu); setPalette(false); }}><MoreVertical size={18} /></IconButton>{menu && <div className="popup-menu editor-menu">
           <button disabled={IS_DEMO || !savedNote} title={IS_DEMO ? "Saved version history is unavailable in the demo." : undefined} onClick={() => { setMenu(false); setHistory(true); }}><History size={17} />Version history</button>
@@ -289,7 +293,7 @@ function NoteEditor({ note: savedNote, initial, onCreated, labels, onClose: clos
               store.vault.convertBodyToChecklist(note.id); setMenu(false);
               menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
             }}><CheckSquare size={17} />Convert to checklist</button>
-            <button disabled={!savedNote || store.sharedPage} onClick={() => { store.vault.setNoteMeta(note.id, { trashed: true }); onClose(); }}><Trash2 size={17} />Move to trash</button>
+            <button disabled={!savedNote || store.sharedPage} onClick={() => { onMeta([note.id], { trashed: true }); onClose(); }}><Trash2 size={17} />Move to trash</button>
           </>}
         </div>}</div>
       </div>
@@ -337,11 +341,33 @@ export default function App() {
   const shellBusy = !!editing || selected.size > 0 || storageSettings || syncDiagnostics || !!sharingNote || !!deletion;
   const { notice: shellUpdates, updateAndroid } = useShellUpdates({ view, search, selectedLabel, listView }, shellBusy || settings);
   const notify = useCallback((message: string) => setToast({ message, kind: 'error' }), []);
+  const appRoot = useRef<HTMLDivElement>(null);
+  const { capture: captureCards, cancel: cancelCards } = useLayoutMotion(appRoot, '.windowed-card', 'data-note-id', true);
+  const noteMotion = useNoteExitMotion();
+  const { prepare: prepareExit, cancel: cancelExits } = noteMotion;
+  useLayoutEffect(() => { cancelCards(); cancelExits(); }, [access, user, view, search, selectedLabel, cancelCards, cancelExits]);
+  useEffect(() => {
+    const onDrag = (event: Event) => { if ((event as CustomEvent<boolean>).detail) cancelCards(); };
+    window.addEventListener('stow-note-drag-activity', onDrag);
+    return () => window.removeEventListener('stow-note-drag-activity', onDrag);
+  }, [cancelCards]);
+  const changeNoteMeta = useCallback<ChangeNoteMeta>((ids, patch) => {
+    const kind = patch.trashed ? 'trash' : patch.archived ? 'archive' : undefined;
+    const departing = kind ? ids.filter(id => {
+      const note = store.vault.getNote(id);
+      return note && !(kind === 'trash' ? note.trashed : note.archived);
+    }) : [];
+    const depart = kind ? prepareExit(departing, kind) : undefined;
+    if (patch.archived !== undefined || patch.trashed !== undefined || patch.pinned !== undefined) captureCards(departing);
+    ids.forEach(id => store.vault.setNoteMeta(id, patch));
+    depart?.();
+  }, [captureCards, prepareExit]);
   const undoOrRedo = useCallback((kind: 'undo' | 'redo') => {
     if (store.getSnapshot().syncRejection?.code === 'client_update_required') return;
+    cancelExits(); captureCards();
     const description = store.vault[kind]();
     if (description) setToast({ message: `${kind === 'undo' ? 'Undid' : 'Redid'}: ${description}`, kind: 'history' });
-  }, []);
+  }, [cancelExits, captureCards]);
   const openNote = useCallback((id: string) => { setEditing({ key: id, noteId: id }); void store.refreshParticipants().catch(() => {}); }, []);
   const createNote = (newNote: NewNote) => {
     if (IS_DEMO && newNote.files?.length) { notify(DEMO_IMAGE_MESSAGE); return; }
@@ -350,9 +376,12 @@ export default function App() {
   const deleteNote = useCallback((note: Note) => setDeletion({ sourceIds: [...note.sourceIds], titles: [note.title], emptyTrash: false }), []);
   const closeDeletion = useCallback(() => setDeletion(null), []);
   const deleteForever = useCallback(async (sourceIds: string[]) => {
+    const depart = prepareExit(sourceIds, 'trash');
+    captureCards(sourceIds);
     await store.deleteNotesForever(sourceIds);
+    depart();
     setEditing(previous => previous?.noteId && !store.vault.getNote(previous.noteId) ? null : previous);
-  }, []);
+  }, [prepareExit, captureCards]);
   const toggleSelected = useCallback((id: string) => setSelected(previous => { const next = new Set(previous); next.has(id) ? next.delete(id) : next.add(id); return next; }), []);
   const selectNote = useCallback((id: string, present: boolean) => setSelected(previous => {
     const next = new Set(previous); if (present) next.add(id); else next.delete(id); return next;
@@ -436,8 +465,8 @@ export default function App() {
     return <>{shellUpdates}<div className="login-wrap"><div className="login-card" role="alert"><div className="login-logo"><Logo size={34} /></div><h1>{access === 'opening' ? 'Stow' : signInRequired ? 'Sign in to Stow' : ready ? 'Your account changed' : 'Sign in to Stow'}</h1>{accessMessage && <p>{accessMessage}</p>}{error && <p>{error}</p>}{signInRequired && (authMode === 'proxy' || shellConfig()) ? <SignInButton /> : <button disabled={!canReload} onClick={() => void store.reloadAccount()}>Reload Stow</button>}{!canReload && <><p>Keep this tab open until your edits are saved on this device.</p><button onClick={() => store.exportCurrentNotes()}>Download vault backup</button></>}</div></div></>;
   }
   const navigate = (next: View) => { setView(next); setSelectedLabel(null); setSearch(''); setSelected(new Set()); if (window.innerWidth < 900) setSidebar(false); };
-  const bulk = (patch: Parameters<typeof store.vault.setNoteMeta>[1]) => { selected.forEach(id => store.vault.setNoteMeta(id, patch)); setSelected(new Set()); };
-  const renderCards = (group: Note[]) => <WindowedNotes notes={group} listView={listView} onMove={moveNote} onSelect={selectNote} disabled={selected.size > 0 || store.sharedPage}>{note => <NoteCard note={note} labels={labels} onOpen={openNote} selected={selected.has(note.id)} selecting={selected.size > 0} onSelect={toggleSelected} onDelete={deleteNote} />}</WindowedNotes>;
+  const bulk = (patch: NoteMeta) => { changeNoteMeta([...selected], patch); setSelected(new Set()); };
+  const renderCards = (group: Note[]) => <WindowedNotes notes={group} listView={listView} onMove={moveNote} onSelect={selectNote} disabled={selected.size > 0 || store.sharedPage}>{note => <NoteCard note={note} labels={labels} onOpen={openNote} selected={selected.has(note.id)} selecting={selected.size > 0} onSelect={toggleSelected} onDelete={deleteNote} onMeta={changeNoteMeta} />}</WindowedNotes>;
   const renderNoteGroups = (group: Note[]) => {
     const pinned = group.filter(note => note.pinned), other = group.filter(note => !note.pinned);
     return <>{pinned.length > 0 && <><h2 className="group-label">Pinned</h2>{renderCards(pinned)}</>}{other.length > 0 && <>{pinned.length > 0 && <h2 className="group-label others-label">Others</h2>}{renderCards(other)}</>}</>;
@@ -445,7 +474,7 @@ export default function App() {
   const nav = [{ id: 'notes' as View, label: 'Notes', icon: Logo }, { id: 'archive' as View, label: 'Archive', icon: Archive }, { id: 'trash' as View, label: 'Trash', icon: Trash2 }];
   const imageStatus = images.pendingUploads ? `Uploading ${images.pendingUploads} image${images.pendingUploads === 1 ? '' : 's'}…` : images.thumbnailsRemaining ? `Saving ${images.thumbnailsRemaining} image previews for offline use…` : null;
   const syncLabel = error || syncRejection?.message || (status === 'demo' ? 'Demo — not saved or synchronized' : localPending > 0 ? 'Saving on this device…' : status === 'online' ? pending ? 'Syncing…' : imageStatus || 'Connected' : status === 'connecting' ? 'Connecting…' : status === 'locked' ? 'Locked' : status === 'error' ? 'Could not sync' : 'Offline — notes stored on this device');
-  return <>{shellUpdates}<div className={`app ${sidebar ? 'sidebar-open' : 'sidebar-closed'}`} inert={syncRejection?.code === 'client_update_required'}>
+  return <>{shellUpdates}<div ref={appRoot} className={`app ${sidebar ? 'sidebar-open' : 'sidebar-closed'}`} inert={syncRejection?.code === 'client_update_required'}>
     <header className={`topbar ${selected.size ? 'selection-topbar' : ''}`}>
       {selected.size ? <><IconButton label="Clear selection" onClick={() => setSelected(new Set())}><X size={24} /></IconButton><span className="selection-count">{selected.size}<span className="selection-count-word"> selected</span></span><div className="selection-actions"><IconButton label="Copy selected notes" title={`Copy selected notes (${macShortcuts ? 'Cmd+C' : 'Ctrl+C'})`} aria-keyshortcuts={macShortcuts ? "Meta+c" : "Control+c"} onClick={() => void copySelected()}><Copy size={21} /></IconButton><SelectionExport onExport={exportSelected} />{selected.size > 1 && !selectedNotes.some(note => note.sharing) && view !== 'trash' && <button className="merge-button" aria-label="Merge notes" onClick={() => { const id = store.vault.mergeNotes([...selected]); setSelected(new Set()); openNote(id); }}><Merge size={19} /><span>Merge notes</span></button>}{selectedNotes.every(note => note.trashed) ? <><IconButton label="Restore selected notes" onClick={() => bulk({ trashed: false })}><RotateCcw size={22} /></IconButton><IconButton label="Delete forever" onClick={() => setDeletion({ sourceIds: selectedNotes.flatMap(note => note.sourceIds), titles: selectedNotes.map(note => note.title), emptyTrash: false })}><Trash2 size={22} /></IconButton></> : <><IconButton label="Pin selected notes" onClick={() => bulk({ pinned: true })}><Pin size={21} /></IconButton><IconButton label={view === 'archive' ? 'Unarchive selected notes' : 'Archive selected notes'} onClick={() => bulk({ archived: view !== 'archive' })}><Archive size={21} /></IconButton><IconButton label="Trash selected notes" onClick={() => bulk({ trashed: true })}><Trash2 size={21} /></IconButton></>}</div></> : <>
         <div className="brand-group"><IconButton label={sidebar ? 'Close navigation' : 'Open navigation'} onClick={() => setSidebar(!sidebar)}><Menu size={23} /></IconButton><button className="brand" onClick={() => navigate('notes')} aria-label="Stow home"><span className="brand-mark"><Logo size={26} strokeWidth={2.3} /></span><span>Stow</span></button></div>
@@ -479,12 +508,12 @@ export default function App() {
     </>
     {access === 'ready' && editing && (activeNote || editing.newNote) && <NoteEditor key={editing.key} note={activeNote} initial={editing.newNote}
       onCreated={id => setEditing(current => current?.key === editing.key ? { ...current, noteId: id } : current)}
-      labels={orderedLabels} onClose={() => setEditing(null)} onError={notify} onUndoRedo={undoOrRedo} onDelete={deleteNote}
+      labels={orderedLabels} onClose={() => setEditing(null)} onError={notify} onUndoRedo={undoOrRedo} onDelete={deleteNote} onMeta={changeNoteMeta}
       onShare={setSharingNote} onRestore={id => { setSelectedLabel(null); setView('notes'); setSearch(''); openNote(id); }} />}
     {deletion && <DeleteNotesDialog deletion={deletion} sharedCount={notes.filter(note => note.sharing && deletion.sourceIds.includes(note.id)).length} onDelete={deleteForever} onClose={closeDeletion} />}
     {sharingNote && <ShareNote note={sharingNote} onClose={() => setSharingNote(undefined)} />}
     {syncDiagnostics && <SyncDiagnostics syncLabel={syncLabel} onClose={() => setSyncDiagnostics(false)} />}
     {storageSettings && <StorageSettings onClose={() => setStorageSettings(false)} />}
     {toast && !syncRejection && <Toast message={toast.message} onDismiss={() => setToast(null)} />}
-  </div><ServerNotice /></>;
+  </div>{noteMotion.layer}<ServerNotice /></>;
 }

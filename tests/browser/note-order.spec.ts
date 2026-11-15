@@ -37,6 +37,8 @@ async function seed(page: Page, context: BrowserContext, count = 5) {
 }
 
 async function dragTo(page: Page, source: string, target: string, position: 'before' | 'after') {
+  await card(page, source).click({ trial: true });
+  await card(page, target).click({ trial: true });
   const a = (await card(page, source).boundingBox())!;
   const b = (await card(page, target).boundingBox())!;
   await page.mouse.move(a.x + a.width / 2, a.y + 40);
