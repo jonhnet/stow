@@ -272,13 +272,33 @@ try {
     const installed = () => JSON.parse(adb('shell', `run-as ${pkg} cat files/web-releases/installed.json`));
     const old = installed().active; const next = release(2);
     proxy.fault.assets = true; proxy.fault.hits = 0; network(true);
-    await page.evaluate(() => window.StowShell.postMessage(JSON.stringify({ type: 'check-updates' })));
+    // A real foreground transition must start the update without an explicit
+    // bridge call. Hold the native asset download while using the existing UI.
+    // Advance only the web cooldown past the preceding offline wake/check;
+    // native downloads and Android lifecycle events still run in real time.
+    await page.clock.setFixedTime(Date.now() + 5 * 60_000);
+    const foregroundPageStart = await page.evaluate(() => performance.timeOrigin);
+    await android.close(); android = undefined;
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+    adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(foregroundPageStart);
     await expect.poll(() => proxy.fault.hits).toBeGreaterThan(0);
     expect(installed().active).toBe(old);
+    await page.getByRole('article', { name: 'Open note: Pending offline edit' }).click();
+    const foregroundBody = page.getByRole('textbox', { name: 'Note text', exact: true });
+    await foregroundBody.focus(); await foregroundBody.fill('Editing while a web update download is stalled');
+    await expect(foregroundBody).toBeFocused();
+    await expect(writer.getByRole('article', { name: 'Open note: Pending offline edit' })).toContainText('Editing while a web update download is stalled');
+    network(false);
+    await foregroundBody.fill('Offline editing while a web update download fails');
+    await expect(foregroundBody).toBeFocused();
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Offline — notes stored on this device');
+    record('foreground-update-download-never-blocked-editing', { installedRelease: old });
     await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
-    network(false); proxy.fault.assets = false;
+    proxy.fault.assets = false;
     adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
-    await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toBeVisible();
+    await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toContainText('Offline editing while a web update download fails');
     expect(await page.evaluate(() => window.__STOW_SHELL__.release)).toBe(old);
     expect(adb('shell', `run-as ${pkg} ls files/web-releases`)).not.toContain('stage-');
     record('terminated-update-kept-complete-installed-release');

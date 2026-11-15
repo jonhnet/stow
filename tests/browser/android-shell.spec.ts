@@ -8,6 +8,7 @@ async function signal(page: Page, message: object) {
 }
 const activations = (page: Page) => page.evaluate(() => (window as any).shellMessages.filter((m: any) => m.type === 'activate'));
 const installs = (page: Page) => page.evaluate(() => (window as any).shellMessages.filter((m: any) => m.type === 'update-apk'));
+const updateChecks = (page: Page) => page.evaluate(() => (window as any).shellMessages.filter((m: any) => m.type === 'check-updates').length);
 const androidRelease = { version: 2, minSdk: 28, url: '/native/android/stow-2-test.apk', sha256: 'c'.repeat(64) };
 
 test.beforeEach(async ({ context }, info) => {
@@ -70,6 +71,61 @@ test('Android Settings shows an unpublished release explicitly and diagnostics s
   await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Close sync diagnostics', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
+});
+
+test('returning to the Android foreground checks for web updates and coalesces rapid app switching', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await page.goto(origin); await connected(page);
+  expect(await updateChecks(page)).toBe(0); // Cold launch already checks in native code.
+  await signal(page, { type: 'hidden' });
+  expect(await updateChecks(page)).toBe(0);
+  await signal(page, { type: 'visible' });
+  await expect.poll(() => updateChecks(page)).toBe(1);
+  for (let index = 0; index < 3; index++) {
+    await signal(page, { type: 'hidden' }); await signal(page, { type: 'visible' });
+  }
+  await page.clock.setFixedTime(now + 5 * 60_000 - 1);
+  await signal(page, { type: 'visible' });
+  expect(await updateChecks(page)).toBe(1);
+  await page.clock.setFixedTime(now + 5 * 60_000);
+  await signal(page, { type: 'hidden' }); await signal(page, { type: 'visible' });
+  await expect.poll(() => updateChecks(page)).toBe(2);
+  // Clock corrections must not suppress future checks indefinitely.
+  await page.clock.setFixedTime(now - 60_000);
+  await signal(page, { type: 'visible' });
+  await expect.poll(() => updateChecks(page)).toBe(3);
+  expect(await activations(page)).toEqual([]);
+});
+
+test('an unanswered foreground update check leaves notes editable offline and a late update never restarts an edit', async ({ page, context }) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await page.goto(origin); await connected(page); await createNote(page, 'Cached flight plan');
+  await signal(page, { type: 'hidden' }); await signal(page, { type: 'visible' });
+  await expect.poll(() => updateChecks(page)).toBe(1);
+  // The native downloader deliberately sends no completion/status reply yet.
+  await card(page, 'Cached flight plan').click();
+  const body = page.getByRole('textbox', { name: 'Note text', exact: true });
+  await body.focus(); await body.fill('Typing while the release server is slow');
+  await expect(body).toBeFocused();
+  await expect(page.locator('.shell-update')).toHaveCount(0);
+  await context.setOffline(true);
+  await page.clock.setFixedTime(now + 5 * 60_000);
+  await signal(page, { type: 'hidden' }); await signal(page, { type: 'visible' });
+  await expect.poll(() => updateChecks(page)).toBe(2);
+  await body.fill('Offline edits survive a failed update check');
+  await expect(body).toBeFocused();
+  expect(await activations(page)).toEqual([]);
+  await context.setOffline(false);
+  await signal(page, { type: 'updates', pending: 'b'.repeat(64) });
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeDisabled();
+  await expect(body).toBeFocused();
+  await expect(body).toHaveValue('Offline edits survive a failed update check');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(card(page, 'Cached flight plan')).toContainText('Offline edits survive a failed update check');
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled();
+  expect(await activations(page)).toEqual([]);
 });
 
 test('Android Settings checks the published version on each opening and installs through the native barrier', async ({ page }) => {

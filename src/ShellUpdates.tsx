@@ -5,6 +5,7 @@ import { store } from './core/store';
 export interface ShellView { view: 'notes' | 'archive' | 'trash'; search: string; selectedLabel: string | null; listView: boolean }
 interface SavedView extends ShellView { y: number; anchor?: { id: string; offset: number }; release: string }
 interface Updates { pending?: string; requiresShell?: boolean; android?: AndroidRelease | null }
+const FOREGROUND_UPDATE_INTERVAL_MS = 5 * 60_000;
 const sameAndroidRelease = (a: AndroidRelease | null | undefined, b: AndroidRelease) => a?.version === b.version && a.url === b.url && a.sha256 === b.sha256;
 // Settings reads the current manifest independently of the shell's cached
 // metadata. Let the installed shell acquire that exact selection before asking
@@ -84,6 +85,7 @@ export function useShellUpdates(view: ShellView, busy: boolean) {
   }
   useEffect(() => {
     if (!shell) return;
+    let lastForegroundCheck: number | undefined;
     const userActivity = (event: Event) => {
       activity.current++;
       if (event.type === 'pointerdown') interacting.current.pointers.add((event as PointerEvent).pointerId);
@@ -97,6 +99,17 @@ export function useShellUpdates(view: ShellView, busy: boolean) {
       const message = (event as CustomEvent).detail;
       if (message.type === 'updates') setUpdates(message);
       if (message.type === 'hidden') { checking.current?.abort(); void restart(true); }
+      if (message.type === 'visible') {
+        const now = Date.now();
+        if (lastForegroundCheck === undefined || now < lastForegroundCheck || now - lastForegroundCheck >= FOREGROUND_UPDATE_INTERVAL_MS) {
+          lastForegroundCheck = now;
+          // The existing native downloader runs off the UI thread. Never await
+          // it, park the store, or show a loading state on the foreground path.
+          // Limit attempts even after failure: the bridge only reports success,
+          // and rapid app switches must not queue slow two-minute downloads.
+          shellMessage('check-updates');
+        }
+      }
     };
     window.addEventListener('stow-shell', receive);
     for (const name of ['pointerdown', 'pointerup', 'pointercancel', 'input', 'compositionstart', 'compositionend', 'keydown', 'dragstart', 'dragend']) window.addEventListener(name, userActivity, true);
