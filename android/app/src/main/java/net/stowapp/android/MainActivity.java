@@ -18,6 +18,10 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private WebHost host;
     private boolean visible;
+    private final RendererRecovery rendererRecovery = new RendererRecovery();
+    private boolean rendererRecoveryPending;
+    private String pageFailure;
+    private android.app.AlertDialog failureDialog;
     private TextView message;
     private String pairingOrigin, requestId, verifier, pairingCode;
     private boolean polling;
@@ -148,10 +152,19 @@ public final class MainActivity extends Activity {
                 }
             }
             public void failure(String reason) {
-                if (isFinishing() || isDestroyed()) return;
-                new android.app.AlertDialog.Builder(MainActivity.this).setMessage(reason).setPositiveButton("Reopen Stow", (dialog, which) -> {
-                    try { showWeb(); } catch (Exception e) { error(e); }
-                }).show();
+                pageFailure = reason;
+                showPageFailure();
+            }
+            public void rendererGone(WebHost failed) {
+                if (host != failed || isFinishing() || isDestroyed()) return;
+                host = null;
+                if (fileSelection != null) { fileSelection.onReceiveValue(null); fileSelection = null; }
+                if (exporting && exportFile == null) { export.cancel(); exporting = false; }
+                rendererRecoveryPending = true;
+                new DeviceState(MainActivity.this).event("renderer recovery requested; visible=" + visible);
+                // Unwind Android's renderer-exit callback before creating another
+                // WebView. If hidden, leave it absent until the user returns.
+                main.post(MainActivity.this::recoverRenderer);
             }
             public boolean chooseFiles(android.webkit.ValueCallback<Uri[]> callback, android.webkit.WebChromeClient.FileChooserParams params) {
                 if (fileSelection != null) fileSelection.onReceiveValue(null);
@@ -161,6 +174,38 @@ public final class MainActivity extends Activity {
         });
         setScreen(host.view);
         if (previous != null) previous.destroy();
+        rendererRecoveryPending = false;
+        pageFailure = null;
+        if (failureDialog != null) { failureDialog.dismiss(); failureDialog = null; }
+    }
+    private void recoverRenderer() {
+        if (!visible || !rendererRecoveryPending || host != null || isFinishing() || isDestroyed()) return;
+        rendererRecoveryPending = false;
+        if (!rendererRecovery.allow(SystemClock.elapsedRealtime())) {
+            new DeviceState(this).event("renderer recovery paused: repeated exit within one minute");
+            pageFailure = "The web renderer keeps stopping. Saved notes are retained.";
+            showPageFailure();
+            return;
+        }
+        try {
+            // Installed files and the existing account's IndexedDB only. Never
+            // wait for a download, clear storage, or switch accounts to recover.
+            showWeb();
+            new DeviceState(this).event("renderer recovery opened cached Stow");
+        } catch (Exception e) {
+            new DeviceState(this).event("renderer recovery failed: " + e.getMessage());
+            pageFailure = "Stow could not reopen: " + e.getMessage();
+            showPageFailure();
+        }
+    }
+    private void showPageFailure() {
+        if (!visible || pageFailure == null || failureDialog != null || isFinishing() || isDestroyed()) return;
+        failureDialog = new android.app.AlertDialog.Builder(this).setMessage(pageFailure).setCancelable(false)
+            .setPositiveButton("Reopen Stow", (dialog, which) -> {
+                failureDialog = null;
+                rendererRecovery.manualRetry();
+                try { showWeb(); } catch (Exception e) { pageFailure = "Stow could not reopen: " + e.getMessage(); showPageFailure(); }
+            }).show();
     }
     private void setScreen(View child) {
         FrameLayout frame = new FrameLayout(this);
@@ -180,9 +225,9 @@ public final class MainActivity extends Activity {
     }
     private void ui(Runnable action) { main.post(() -> { if (!isDestroyed()) action.run(); }); }
     private void error(Exception error) { if (message != null && host == null) message.setText(error.getMessage()); else Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
-    @Override protected void onResume() { super.onResume(); visible = true; pollPairing(); if (host != null) { host.view.onResume(); host.sendStatus(this); try { host.event(new JSONObject().put("type", "visible")); } catch (Exception e) { error(e); } } }
+    @Override protected void onResume() { super.onResume(); visible = true; pollPairing(); recoverRenderer(); showPageFailure(); if (host != null) { host.view.onResume(); host.sendStatus(this); try { host.event(new JSONObject().put("type", "visible")); } catch (Exception e) { error(e); } } }
     @Override protected void onPause() { visible = false; if (host != null) try { host.event(new JSONObject().put("type", "hidden")); } catch (Exception e) { error(e); } super.onPause(); }
-    @Override protected void onDestroy() { if (host != null) { host.destroy(); host = null; } io.shutdownNow(); main.removeCallbacksAndMessages(null); super.onDestroy(); }
+    @Override protected void onDestroy() { if (failureDialog != null) { failureDialog.dismiss(); failureDialog = null; } if (host != null) { host.destroy(); host = null; } io.shutdownNow(); main.removeCallbacksAndMessages(null); super.onDestroy(); }
     @Override public void onBackPressed() { if (host != null && host.view.canGoBack()) host.view.goBack(); else super.onBackPressed(); }
     private void updateApk() {
         if (downloadingApk) return;

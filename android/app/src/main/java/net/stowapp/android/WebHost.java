@@ -12,6 +12,7 @@ import java.util.*;
 final class WebHost {
     interface Listener {
         void message(JSONObject message); void failure(String reason);
+        default void rendererGone(WebHost host) { failure("The web renderer stopped. Saved notes are retained."); }
         default boolean chooseFiles(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) { return false; }
     }
     final WebView view;
@@ -32,7 +33,7 @@ final class WebHost {
         view.getSettings().setUserAgentString(view.getSettings().getUserAgentString() + " StowAndroid/" + BuildConfig.VERSION_CODE);
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         WebViewCompat.addWebMessageListener(view, "StowShell", Set.of(origin), (webView, message, sourceOrigin, isMainFrame, reply) -> {
-            if (!isMainFrame || !origin.equals(sourceOrigin.toString())) return;
+            if (destroyed || !isMainFrame || !origin.equals(sourceOrigin.toString())) return;
             try { String data = message.getData(); if (data == null || data.length() > 65536) throw new IllegalArgumentException("Invalid shell message"); listener.message(new JSONObject(data)); }
             catch (Exception e) { listener.failure("Shell message failed: " + e.getMessage()); }
         });
@@ -66,14 +67,23 @@ final class WebHost {
                 }
                 return true;
             }
-            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (request.isForMainFrame()) listener.failure(error.getDescription().toString()); }
-            @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) { destroy(); listener.failure("The web renderer stopped. Saved notes are retained."); return true; }
-            @Override public void onPageFinished(WebView web, String url) { if (!background) sendStatus(context); }
+            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) { if (!destroyed && request.isForMainFrame()) listener.failure(error.getDescription().toString()); }
+            @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) {
+                if (destroyed) return true;
+                destroy();
+                var provider = WebViewCompat.getCurrentWebViewPackage(context);
+                state.event(background ? trigger : "shell", "renderer exited: role=" + (background ? "worker" : "foreground")
+                    + "; didCrash=" + detail.didCrash() + "; priority=" + detail.rendererPriorityAtExit()
+                    + "; release=" + release + "; webView=" + (provider == null ? "unknown" : provider.versionName));
+                listener.rendererGone(WebHost.this);
+                return true;
+            }
+            @Override public void onPageFinished(WebView web, String url) { if (!destroyed && !background) sendStatus(context); }
         });
         view.loadUrl(origin + (background ? "/background.html" : "/index.html"));
     }
     private static WebResourceResponse denied() { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not found", Map.of(), new ByteArrayInputStream(new byte[0])); }
-    void event(JSONObject message) { view.evaluateJavascript("window.dispatchEvent(new CustomEvent('stow-shell',{detail:" + message + "}))", null); }
+    void event(JSONObject message) { if (!destroyed) view.evaluateJavascript("window.dispatchEvent(new CustomEvent('stow-shell',{detail:" + message + "}))", null); }
     void sendStatus(Context context) { try { event(new ReleaseStore(context).status()); } catch (Exception e) { new DeviceState(context).event("release status: " + e.getMessage()); } }
     void destroy() {
         if (destroyed) return;

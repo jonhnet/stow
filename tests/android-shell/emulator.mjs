@@ -21,6 +21,18 @@ const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 const control = (command, extras = {}) => adb('shell', `am broadcast -n ${pkg}/.EmulatorControl --es command ${quote(command)} ${Object.entries(extras).map(([k, v]) => `--es ${k} ${quote(v)}`).join(' ')}`);
 const workState = () => { control('inspect'); return JSON.parse(adb('shell', `run-as ${pkg} cat files/emulator-work.json`)); };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function killApp() {
+  const pids = adb('shell', `pidof ${pkg} || true`).split(/\s+/).filter(Boolean);
+  if (!pids.length) return;
+  expect(pids.every(pid => /^\d+$/.test(pid))).toBe(true);
+  adb('shell', 'kill', '-9', ...pids);
+  // SIGKILL returns before ActivityManager has processed binder death. Starting
+  // immediately can deliver the launch to the dying activity, then remove it.
+  await expect.poll(() => {
+    const processes = adb('shell', 'dumpsys', 'activity', 'processes');
+    return pids.some(pid => processes.includes(`${pid}:${pkg}/`));
+  }, { timeout: 10000 }).toBe(false);
+}
 const server = spawn('../build/cargo-target/debug/stow-test-driver', ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] });
 server.stdin.write(JSON.stringify({ host: '127.0.0.1', port: 0, dataDir: path.join(trial, 'data'), staticDir: path.join(trial, 'web'), password: '', authMode: 'password' }) + '\n');
 const lines = createInterface({ input: server.stdout });
@@ -119,7 +131,7 @@ try {
   await addNote(writer, 'Initial cached note'); await expect(page.getByRole('article', { name: 'Open note: Initial cached note' })).toBeVisible();
   await android.close(); android = undefined;
   adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
-  adb('shell', `kill -9 $(pidof ${pkg})`);
+  await killApp();
   record('activity-closed-process-killed');
   await addNote(writer, 'Flight plan from desktop');
   const before = Date.now();
@@ -137,7 +149,7 @@ try {
   writeFileSync(path.join(trial, 'diagnostics.json'), JSON.stringify(initialDiagnostics, null, 2));
   record('closed-app-refresh-durable', { elapsedMs: Date.now() - before });
   network(false);
-  adb('shell', `kill -9 $(pidof ${pkg})`);
+  await killApp();
   const opened = Date.now(); adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`);
   page = await attach();
   await expect(page.getByRole('article', { name: 'Open note: Flight plan from desktop' })).toBeVisible({ timeout: 10000 });
@@ -146,7 +158,7 @@ try {
   if (Number(values.observe) > 0) {
     network(true);
     await android.close(); android = undefined;
-    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     await addNote(writer, 'Naturally scheduled flight plan');
     const baseline = new Set((await diagnostics()).devices.flatMap(device => device.events.filter(event => event.kind === 'success').map(event => event.runId)));
     const until = Date.now() + Number(values.observe) * 1000;
@@ -160,7 +172,7 @@ try {
       if (natural) { writeFileSync(path.join(trial, 'natural-diagnostics.json'), JSON.stringify(logs, null, 2)); break; }
     }
     expect(natural).toBeTruthy();
-    network(false); adb('shell', `if pidof ${pkg}; then kill -9 $(pidof ${pkg}); fi`);
+    network(false); await killApp();
     adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
     await expect(page.getByRole('article', { name: 'Open note: Naturally scheduled flight plan' })).toBeVisible();
     record('natural-periodic-note-readable-offline');
@@ -172,7 +184,27 @@ try {
     await page.getByRole('textbox', { name: 'Note title', exact: true }).fill('Pending offline edit');
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Offline — notes stored on this device');
-    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
+    // A renderer can disappear without taking the native activity with it.
+    // Recovery must need neither a tap nor a network connection, and must keep
+    // an edit that has only been saved on this device.
+    const crashed = await page.context().newCDPSession(page);
+    void crashed.send('Page.crash').catch(() => {});
+    await sleep(1000); // The crashed renderer cannot acknowledge a CDP command.
+    adb('shell', 'uiautomator', 'dump', '/sdcard/stow-test-window.xml');
+    expect(adb('shell', 'cat', '/sdcard/stow-test-window.xml')).not.toContain('The web renderer stopped.');
+    await android.close(); android = undefined; page = await attach();
+    await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toBeVisible();
+    record('renderer-automatically-recovered-offline');
+    const repeated = await page.context().newCDPSession(page);
+    void repeated.send('Page.crash').catch(() => {});
+    // A second immediate exit must stop the automatic loop, even if the page
+    // reached ready between crashes. The explicit retry still works offline.
+    await expect.poll(() => workState().events.some(event => event.message.includes('renderer recovery paused: repeated exit')), { timeout: 10000 }).toBe(true);
+    await nativeButton('Reopen Stow');
+    await android.close(); android = undefined; page = await attach();
+    await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toBeVisible();
+    record('renderer-crash-loop-stopped-and-manual-retry-worked');
+    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     await addNote(writer, 'Remote note after interrupted refresh');
     for (const boundary of ['session', 'sync']) {
       proxy.fault[boundary] = true; proxy.fault.hits = 0;
@@ -180,12 +212,12 @@ try {
       await expect.poll(() => proxy.fault.hits, { timeout: 45000 }).toBeGreaterThan(0);
       network(false); control('cancel');
       proxy.fault[boundary] = false;
-      adb('shell', `if pidof ${pkg}; then kill -9 $(pidof ${pkg}); fi`);
+      await killApp();
       adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
       await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toBeVisible();
       await expect(page.getByRole('article', { name: 'Open note: Remote note after interrupted refresh' })).toHaveCount(0);
       record('interrupted-refresh-preserved-local-edit', { boundary });
-      await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
+      await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     }
     // No explicit refresh here: the persisted connectivity PendingIntent must
     // wake a dead application when a network becomes available.
@@ -221,7 +253,7 @@ try {
     // Schedule before killing the process. Starting it with a test broadcast
     // inside Doze would itself wake the app and bypass JobScheduler deferral.
     control('deferred');
-    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
+    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     adb('shell', 'dumpsys', 'battery', 'unplug'); adb('shell', 'input', 'keyevent', 'KEYCODE_SLEEP');
     adb('shell', 'dumpsys', 'deviceidle', 'force-idle');
     expect(adb('shell', 'dumpsys', 'deviceidle', 'get', 'deep')).toBe('IDLE');
@@ -255,7 +287,7 @@ try {
     writeFileSync(path.join(trial, 'maintenance-diagnostics.json'), JSON.stringify(reportedWindow, null, 2));
     record('screen-off-maintenance-saved-notes', { environment: windowState });
     // Disconnect before waking; merely catching up on wake cannot pass this.
-    network(false); adb('shell', `kill -9 $(pidof ${pkg})`); adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
+    network(false); await killApp(); adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
     adb('shell', 'dumpsys', 'deviceidle', 'unforce'); adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard');
     await expect(page.getByRole('article', { name: 'Open note: Flight plan during Doze' })).toBeVisible();
     record('maintenance-copy-readable-after-offline-wake');
@@ -295,7 +327,7 @@ try {
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Offline — notes stored on this device');
     record('foreground-update-download-never-blocked-editing', { installedRelease: old });
-    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); adb('shell', `kill -9 $(pidof ${pkg})`);
+    await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     proxy.fault.assets = false;
     adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
     await expect(page.getByRole('article', { name: 'Open note: Pending offline edit' })).toContainText('Offline editing while a web update download fails');
@@ -389,12 +421,25 @@ try {
     await expect(page.getByRole('article', { name: 'Open note: After explicit force stop' })).toBeVisible({ timeout: 20000 });
     record('manual-open-recovered-after-force-stop');
     network(false);
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send('Page.crash').catch(() => {});
-    await nativeButton('Reopen Stow');
+    // Unlike Page.crash, SIGKILL exercises Android's non-crash exit report.
+    // This harness accepts emulator serials only; require exactly one WebView
+    // renderer in the isolated device before killing it (never the app host).
+    const renderers = adb('shell', 'ps', '-A', '-o', 'PID,NAME').split('\n')
+      .filter(line => /webview:sandboxed_process/.test(line)).map(line => line.trim().split(/\s+/)[0]);
+    expect(renderers).toHaveLength(1);
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+    adb('shell', 'kill', '-9', renderers[0]);
+    await expect.poll(() => workState().events.some(event => event.message === 'renderer recovery requested; visible=false'), { timeout: 10000 }).toBe(true);
+    expect(workState().events.some(event => event.message.startsWith('renderer exited: role=foreground; didCrash=false;'))).toBe(true);
+    const recoveries = () => workState().events.filter(event => event.message === 'renderer recovery opened cached Stow').length;
+    const beforeReturn = recoveries();
+    await sleep(1000);
+    expect(recoveries()).toBe(beforeReturn); // no hidden replacement renderer
+    adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`);
     await android.close(); android = undefined; page = await attach();
     await expect(page.getByRole('article', { name: 'Open note: After explicit force stop' })).toBeVisible();
-    record('renderer-crash-recovered-offline');
+    expect(recoveries()).toBe(beforeReturn + 1);
+    record('hidden-renderer-recovered-on-return-offline');
     adb('shell', 'uiautomator', 'dump', '/sdcard/stow-test-window.xml');
     const nativeTree = adb('shell', 'cat', '/sdcard/stow-test-window.xml');
     const webviewBounds = nativeTree.match(/class="android.webkit.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
@@ -489,6 +534,15 @@ try {
     record('native-back-from-image-and-archive-restore-overview-taps-and-scroll');
     adb('shell', 'rm', `/sdcard/Download/${imageName}`);
     record('native-file-picker-uploaded-image');
+
+    // Native events are drained by the next background refresh, not by the
+    // foreground registration beacon. Exercise that existing upload path.
+    control('refresh');
+    await expect.poll(async () => {
+      const events = (await diagnostics()).devices.flatMap(device => device.events).filter(event => event.kind === 'native');
+      return ['didCrash=true;', 'didCrash=false;', 'renderer recovery opened cached Stow'].every(text => events.some(event => event.message.includes(text)));
+    }, { timeout: 15000 }).toBe(true);
+    record('renderer-exit-and-recovery-diagnostics-uploaded');
 
     writeFileSync(path.join(trial, 'overview.png'), execFileSync('adb', ['-s', values.serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 16 * 1024 * 1024 }));
   }
