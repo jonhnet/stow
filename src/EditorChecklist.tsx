@@ -292,13 +292,19 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
           const id = store.vault.splitItem(note.id, item.id, field.selectionStart, field.selectionEnd);
           setFocusRequest({ id, kind: 'text', selection: { start: 0, end: 0, direction: 'none' } });
         }
-        if (event.key === 'Backspace' && !item.text) {
-          event.preventDefault();
-          const group = (item.checked ? completed : active).map(row => row.item);
-          const index = group.findIndex(entry => entry.id === item.id);
-          store.vault.deleteItem(item.id);
-          if (index > 0) setFocusRequest({ id: group[index - 1].id, kind: 'text' });
-          else ref.current?.querySelector<HTMLInputElement>('.new-item input')?.focus();
+        if ((event.key === 'Backspace' || event.key === 'Delete') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+          const field = event.currentTarget as HTMLTextAreaElement;
+          const backward = event.key === 'Backspace';
+          if (field.selectionStart !== field.selectionEnd || field.selectionStart !== (backward ? 0 : field.value.length)) return;
+          const joined = store.vault.joinItem(note.id, item.id, backward ? -1 : 1);
+          if (joined) {
+            event.preventDefault();
+            setFocusRequest({ id: joined.id, kind: 'text', selection: { start: joined.offset, end: joined.offset, direction: 'none' } });
+          } else if (backward && !field.value) {
+            event.preventDefault();
+            store.vault.deleteItem(item.id);
+            ref.current?.querySelector<HTMLInputElement>('.new-item input')?.focus();
+          }
         }
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { event.preventDefault(); captureRows(); store.vault.moveItem(item.id, event.key === 'ArrowUp' ? -1 : 1); }
       },

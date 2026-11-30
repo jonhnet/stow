@@ -693,6 +693,21 @@ export class Vault {
     const noteId = item.get('noteId');
     this.change([noteId], { type: 'text', noteId, itemId: id, field: 'text' }, 'Edited checklist text', () => { updateText(item.get('text'), value); this.projection.itemChanged(id); this.touch(noteId); }, false);
   }
+  /** Remove a separator within one displayed completion section, retaining the first row. */
+  joinItem(noteId: string, itemId: string, direction: -1 | 1): { id: string; offset: number } | null {
+    const item = this.items.get(itemId); if (!item) return null;
+    const rows = checklistRows(checklistGroups(this.getItems(noteId))).map(row => row.item)
+      .filter(row => row.checked === !!item.get('checked'));
+    const index = rows.findIndex(row => row.id === itemId), other = rows[index + direction];
+    if (index < 0 || !other) return null;
+    const [first, second] = direction === 1 ? [rows[index], other] : [other, rows[index]];
+    this.change([first.noteId, second.noteId], { type: 'metadata', noteId },
+      `Items: joined ${quoteExcerpt(first.text || 'Empty item')} and ${quoteExcerpt(second.text || 'Empty item')}`, () => {
+        this.setItemText(first.id, first.text + second.text);
+        this.deleteItem(second.id);
+      });
+    return { id: first.id, offset: first.text.length };
+  }
   splitItem(noteId: string, itemId: string, start: number, end = start): string {
     const text = this.items.get(itemId)!.get('text').toString();
     return this.insertItemAfter(noteId, itemId, text.slice(end), text.slice(0, start));

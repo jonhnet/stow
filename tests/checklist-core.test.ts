@@ -20,6 +20,49 @@ function groups(vault: Vault, noteId: string) {
   return checklistGroups(vault.getItems(noteId)).map(group => [group.root.text, group.children.map(item => item.text)]);
 }
 
+for (const direction of [-1, 1] as const) test(`joining checklist rows in direction ${direction} retains the first row and is one undoable, synced edit`, t => {
+  const model = vault(t), note = model.createNote('checklist');
+  const first = model.addItem(note, 'Alpha😀'), second = model.addItem(note, ' Beta', first), last = model.addItem(note, 'Last', first);
+  const record = model.items.get(first), text = record!.get('text');
+  const original = model.captureHistoryState([note]);
+  const peer = vault(t, model);
+  model.undoManager.clear();
+  const boundaries: string[] = [];
+  const stop = model.onHistoryBoundary(boundary => boundaries.push(boundary.description!)); t.after(stop);
+  assert.deepEqual(model.joinItem(note, direction === 1 ? first : second, direction), { id: first, offset: 'Alpha😀'.length });
+  assert.deepEqual(groups(model, note), [['Alpha😀 Beta', ['Last']]]);
+  assert.equal(model.items.get(first), record); assert.equal(record!.get('text'), text);
+  assert.equal(model.undoManager.undoStack.length, 1);
+  assert.equal(boundaries.length, 1); assert.match(boundaries[0], /joined/);
+  sync(model, peer);
+  model.undo(); sync(model, peer);
+  assert.deepEqual(model.captureHistoryState([note]).sources[note].items, original.sources[note].items);
+  model.redo(); sync(model, peer);
+  assert.deepEqual(groups(model, note), [['Alpha😀 Beta', ['Last']]]);
+  assert.equal(model.getItems(note).at(-1)!.id, last);
+});
+
+test('joining follows completion sections and promotes a removed parent’s children without losing their identities', t => {
+  const model = vault(t), note = model.createNote('checklist');
+  const first = model.addItem(note, 'A'), done = model.addItem(note, 'Done'), parent = model.addItem(note, 'B');
+  const child = model.addItem(note, 'Child', parent), empty = model.addItem(note, '');
+  model.toggleItem(done);
+  const childRecord = model.items.get(child);
+  const before = Y.encodeStateAsUpdate(model.doc);
+  assert.equal(model.joinItem(note, first, -1), null);
+  assert.equal(model.joinItem(note, empty, 1), null);
+  assert.equal(model.joinItem(note, done, -1), null);
+  assert.equal(model.joinItem(note, done, 1), null);
+  assert.equal(model.joinItem('another-note', first, 1), null);
+  assert.deepEqual(Y.encodeStateAsUpdate(model.doc), before);
+  assert.deepEqual(model.joinItem(note, first, 1), { id: first, offset: 1 });
+  assert.deepEqual(groups(model, note), [['AB', []], ['Done', []], ['Child', []], ['', []]]);
+  assert.equal(model.items.get(child), childRecord);
+  assert.equal(model.getItems(note).find(item => item.id === done)!.checked, true);
+  assert.deepEqual(model.joinItem(note, empty, -1), { id: child, offset: 5 });
+  assert.equal(model.getItems(note).some(item => item.id === empty), false);
+});
+
 test('opening and projecting an existing flat document performs zero writes or parent-field synthesis', t => {
   const doc = new Y.Doc();
   const note = new Y.Map<any>(); doc.getMap('notes').set('note', note);
