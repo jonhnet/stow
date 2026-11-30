@@ -29,7 +29,10 @@ test('offline edits stay usable; reconnect saves the observed state and history 
   await card(page, 'Saturday errands').click();
   await context.setOffline(true);
   const checkbox = page.getByRole('checkbox', { name: 'Complete Buy lemons', exact: true });
-  await checkbox.check(); await checkbox.uncheck(); await checkbox.check();
+  await checkbox.click();
+  await page.getByRole('button', { name: '1 completed item', exact: true }).click();
+  await expect(checkbox).toBeChecked();
+  await checkbox.uncheck(); await checkbox.check();
   const item = page.getByRole('textbox', { name: 'List item text', exact: true });
   await item.focus(); await item.fill('Buy oranges');
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();

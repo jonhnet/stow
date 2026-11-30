@@ -159,7 +159,8 @@ test('keyboard nesting preserves the source field and selection, permits focus n
   await expect(grip(dialog, 'Parent')).toBeFocused();
 
   // Backspace follows the active section, skipping the checked sibling.
-  await row(dialog, 'Child text').getByRole('checkbox').check();
+  await row(dialog, 'Child text').getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '1 completed item', exact: true }).click();
   await field.click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
@@ -214,7 +215,8 @@ test('completion partitions mixed families by checkedness and deleting a parent 
   await indent(page, dialog, 'Child two');
   const active = dialog.getByRole('list', { name: 'Checklist items', exact: true });
   const completed = dialog.getByRole('list', { name: 'Completed checklist items', exact: true });
-  await row(dialog, 'Child one').getByRole('checkbox').check();
+  await row(dialog, 'Child one').getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '1 completed item', exact: true }).click();
   await expect(active.locator('[data-check-row]')).toHaveCount(3);
   await expect(completed.locator('[data-check-row]')).toHaveCount(1);
   await expect.poll(() => order(dialog)).toEqual(['Parent', 'Child two', 'Other', 'Child one']);
@@ -308,8 +310,7 @@ for (const depth of ['root', 'nested'] as const) test(`a ${depth} group drop als
   const parentId = (await row(dialog, 'Parent').getAttribute('data-check-row'))!;
   const targetId = (await row(dialog, 'Target').getAttribute('data-check-row'))!;
   const childId = (await row(dialog, 'Two').getAttribute('data-check-row'))!;
-  await row(dialog, 'Two').getByRole('checkbox').check();
-  await dialog.getByRole('button', { name: '1 completed item', exact: true }).click();
+  await row(dialog, 'Two').getByRole('checkbox').click();
   await expect(row(dialog, 'Two')).toHaveCount(0);
   await drag(page, grip(dialog, 'Parent'), row(dialog, 'Before'), depth, false);
   await expect(dialog.locator('.drag-source')).toHaveCount(3);
@@ -435,14 +436,16 @@ test('checked children retain nesting, logical order, and focus when outdented i
   await indent(page, dialog, 'First');
   await indent(page, dialog, 'Second');
   const parentId = await row(dialog, 'Parent').getAttribute('data-check-row');
-  await row(dialog, 'Second').getByRole('checkbox').check();
-  await row(dialog, 'First').getByRole('checkbox').check();
+  await row(dialog, 'Second').getByRole('checkbox').click();
+  await row(dialog, 'First').getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '2 completed items', exact: true }).click();
   await expect.poll(() => order(dialog)).toEqual(['Parent', 'Other', 'First', 'Second']);
   await expect(row(dialog, 'First')).toHaveAttribute('data-parent-id', parentId!);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   const card = page.getByRole('article', { name: 'Open note: Independent completed children', exact: true });
   await expect(card.getByRole('checkbox')).toHaveCount(2);
   await card.getByRole('heading').click();
+  await dialog.getByRole('button', { name: '2 completed items', exact: true }).click();
   const source = row(dialog, 'First').getByRole('textbox');
   await source.click();
   await source.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 3));
@@ -469,6 +472,7 @@ test('Backspace on the last unchecked child focuses the add field without expand
   await indent(page, dialog, 'Child');
   await row(dialog, 'Parent').getByRole('checkbox').click();
   await row(dialog, 'Done').getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '3 completed items', exact: true }).click();
   await row(dialog, 'Child').getByRole('textbox').click();
   await page.keyboard.press('Enter');
   const empty = row(dialog, 'list item');

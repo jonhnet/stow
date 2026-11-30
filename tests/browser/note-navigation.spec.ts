@@ -171,8 +171,9 @@ test('arrows follow displayed checklist families and skip collapsed completed ro
   await itemText(editor, 'Checked child').focus();
   await page.keyboard.press('Tab');
   await expect(itemRow(editor, 'Checked child')).toHaveClass(/is-child/);
-  await itemRow(editor, 'Checked child').getByRole('checkbox').check();
-  await itemRow(editor, 'Done').getByRole('checkbox').check();
+  await itemRow(editor, 'Checked child').getByRole('checkbox').click();
+  await itemRow(editor, 'Done').getByRole('checkbox').click();
+  await editor.getByRole('button', { name: '2 completed items', exact: true }).click();
   const title = textbox(editor, 'Note title');
   const body = textbox(editor, 'Note text');
   await body.focus();

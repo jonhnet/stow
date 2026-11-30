@@ -78,8 +78,7 @@ test('Markdown, plain text and HTML downloads contain only selected notes and in
   const row = (text: string) => dialog.locator('[data-check-row]').filter({ has: page.getByRole('button', { name: `Reorder ${text}`, exact: true }) });
   await row('Nested child').getByRole('textbox').click(); await page.keyboard.press('Tab');
   await expect(row('Nested child')).toHaveClass(/is-child/);
-  await row('Completed root').getByRole('checkbox').check();
-  await dialog.getByRole('button', { name: '1 completed item', exact: true }).click();
+  await row('Completed root').getByRole('checkbox').click();
   await expect(row('Completed root')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await createNote(page, 'Also selected', 'Additional exported text');

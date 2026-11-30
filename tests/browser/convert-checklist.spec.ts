@@ -73,7 +73,8 @@ test('converted lines precede existing checklist families without changing their
   }
   await row(dialog, 'Existing child').getByRole('textbox', { name: 'List item text', exact: true }).focus();
   await page.keyboard.press('Tab');
-  await row(dialog, 'Existing child').getByRole('checkbox').check();
+  await row(dialog, 'Existing child').getByRole('checkbox').click();
+  await dialog.getByRole('button', { name: '1 completed item', exact: true }).click();
   await expect(row(dialog, 'Existing child')).toHaveClass(/is-child/);
   await dialog.getByRole('button', { name: 'Pin note', exact: true }).click();
   const originalRows = await dialog.locator('[data-check-row]').evaluateAll(rows => rows.map(element => ({

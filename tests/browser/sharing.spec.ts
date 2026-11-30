@@ -43,7 +43,7 @@ test('publication, explicit add, personal metadata, guest edit, offline reload, 
     await guest.page.goto(url); await connected(guest.page);
     await expect(card(guest.page, 'Shared errands')).toBeVisible();
     await card(guest.page, 'Shared errands').click();
-    await editor(guest.page).getByRole('checkbox', { name: 'Complete Milk', exact: true }).check();
+    await editor(guest.page).getByRole('checkbox', { name: 'Complete Milk', exact: true }).click();
     await editor(guest.page).getByRole('button', { name: 'Close', exact: true }).click();
     await expect(card(alice.page, 'Shared errands')).toContainText('1 completed item');
     await card(alice.page, 'Shared errands').click();

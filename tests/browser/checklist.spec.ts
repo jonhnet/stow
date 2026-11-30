@@ -41,6 +41,18 @@ test('only the checkbox completes an item; row text and whitespace open the note
   await card.getByRole('checkbox', { name: 'Milk', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(card).toContainText('1 completed item');
+  await card.getByRole('heading').click();
+  const completed = dialog.getByRole('list', { name: 'Completed checklist items', exact: true });
+  const toggle = dialog.getByRole('button', { name: '1 completed item', exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(completed).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(completed.getByRole('checkbox', { name: 'Complete Milk', exact: true })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await card.getByRole('heading').click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(completed).toHaveCount(0);
 });
 
 test('empty checklist rows stay blank on the card and remain editable', async ({ page }) => {

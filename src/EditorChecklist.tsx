@@ -107,7 +107,7 @@ const ChecklistRow = memo(function ChecklistRow({ item, root, disabled, preview,
   });
 
 function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: boolean; onAddItem: (text: string) => string }) {
-  const [showCompleted, setShowCompleted] = useState(true);
+  const [showCompleted, setShowCompleted] = useState(false);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -308,7 +308,7 @@ function EditorChecklist({ note, disabled, onAddItem }: { note: Note; disabled: 
   return <div ref={ref} className={`editor-checklist ${preview ? 'is-reordering' : ''}`} style={{ '--check-indent': `${INDENT}px` } as CSSProperties}>
     <div className="checklist-group" role="list" aria-label="Checklist items" data-check-group="unchecked">{active.map(renderRow)}</div>
     {!disabled && <NewChecklistItem onAdd={onAddItem} onEdit={(id, text) => store.vault.setItemText(id, text)} onFocus={id => setFocusRequest({ id, kind: 'text' })} onPendingChange={setComposingItemId} />}
-    {completedCount > 0 && <div className="completed-items"><button type="button" className="completed-toggle" onClick={() => setShowCompleted(!showCompleted)}>{showCompleted ? <ChevronDown size={16} /> : <ChevronRight size={16} />}{completedCount} completed item{completedCount === 1 ? '' : 's'}</button>{showCompleted && <div className="checklist-group" role="list" aria-label="Completed checklist items" data-check-group="checked">{completed.map(renderRow)}</div>}</div>}
+    {completedCount > 0 && <div className="completed-items"><button type="button" className="completed-toggle" aria-expanded={showCompleted} onClick={() => setShowCompleted(!showCompleted)}>{showCompleted ? <ChevronDown size={16} /> : <ChevronRight size={16} />}{completedCount} completed item{completedCount === 1 ? '' : 's'}</button>{showCompleted && <div className="checklist-group" role="list" aria-label="Completed checklist items" data-check-group="checked">{completed.map(renderRow)}</div>}</div>}
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
     {preview && createPortal(<div className={`check-drag-preview ${preview.target ? '' : 'invalid-drop'} ${preview.target?.parentId ? 'nested-drop' : ''}`} aria-hidden="true" style={{ width: preview.width, left: Math.max(8, Math.min(preview.x + 14, window.innerWidth - preview.width - 8)), top: Math.max(8, Math.min(preview.y + 12, window.innerHeight - 60)) }}><GripVertical size={16} /><div><span>{preview.text}</span>{(preview.count > 1 || preview.target?.parentId) && <small>{preview.count > 1 ? `${preview.count} ${preview.target?.parentId ? 'nested items' : 'items'}` : 'Nested item'}</small>}</div></div>, document.body)}
   </div>;

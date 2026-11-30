@@ -55,6 +55,8 @@ for (const width of [1280, 390]) test(`checklist groups display and toggle in ca
     await expect(copy.locator('[data-check-depth="1"]')).toHaveCount(1);
     await expect(copy).toContainText('1 completed item');
     await copy.getByRole('heading', { name: 'Camping gear', exact: true }).click();
+    await expect(editor.getByRole('button', { name: '1 completed item', exact: true })).toHaveAttribute('aria-expanded', 'false');
+    await editor.getByRole('button', { name: '1 completed item', exact: true }).click();
     await expect(editor.locator('[data-check-row].is-child')).toHaveCount(2);
     const completed = editor.getByRole('list', { name: 'Completed checklist items', exact: true });
     await expect(completed.getByRole('checkbox', { name: 'Complete Lantern', exact: true })).toBeChecked();
