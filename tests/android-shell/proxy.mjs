@@ -3,7 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 // Faults affect native requests only; the desktop continues using the real server.
 export async function faultProxy(port, backendPort) {
-  const fault = { session: false, unavailable: false, sync: false, assets: false, hits: 0 };
+  const fault = { session: false, unavailable: false, sync: false, assets: false, updateAck: false, ackHits: 0, hits: 0 };
   const connections = new Set();
   const server = http.createServer((request, response) => {
     if (fault.assets && (request.url.startsWith('/native/assets/') || request.url === '/native/index.html')) { fault.hits++; return; }
@@ -21,8 +21,19 @@ export async function faultProxy(port, backendPort) {
     const upstream = new WebSocket(`ws://127.0.0.1:${backendPort}${request.url}`, { headers: request.headers });
     upstream.on('error', () => socket.destroy());
     upstream.on('open', () => websocket.handleUpgrade(request, socket, head, downstream => {
-      downstream.on('message', (data, binary) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
+      const updates = new Set();
+      downstream.on('message', (data, binary) => {
+        if (!binary) {
+          const frame = JSON.parse(data.toString());
+          if (frame.type === 'begin' && frame.kind === 'update') updates.add(frame.id);
+        }
+        if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary });
+      });
       upstream.on('message', (data, binary) => {
+        if (!binary) {
+          const frame = JSON.parse(data.toString());
+          if (frame.type === 'done' && updates.delete(frame.id) && fault.updateAck && request.url.startsWith('/native/sync')) { fault.ackHits++; return; }
+        }
         // Permit the transfer header, then stop before the snapshot payload can
         // complete. This is a genuine interrupted transfer, not a mocked save.
         if (fault.sync && request.url.startsWith('/native/sync') && binary) { fault.hits++; return; }

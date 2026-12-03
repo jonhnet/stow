@@ -70,7 +70,11 @@ let remote, android;
 const disabledPackages = ['com.google.android.gms', 'com.google.android.googlequicksearchbox', 'com.google.android.apps.messaging', 'com.google.android.apps.wellbeing']
   .filter(name => adb('shell', 'pm', 'list', 'packages', '-e', name).includes(`package:${name}`));
 async function attach() {
-  android = (await _android.devices({ omitDriverInstall: true })).find(device => device.serial() === values.serial);
+  const devices = await _android.devices({ omitDriverInstall: true });
+  android = devices.find(device => device.serial() === values.serial);
+  // Discovery starts a poller for every attached device. Close unused handles
+  // so other devices on the development host cannot keep this test alive.
+  await Promise.all(devices.filter(device => device !== android).map(device => device.close()));
   if (!android) throw new Error('Emulator is not available to Playwright.');
   const view = await android.webView({ pkg }, { timeout: 30000 });
   const initial = await view.page();
@@ -86,6 +90,13 @@ async function addNote(page, title) {
   await page.getByRole('textbox', { name: 'Note text', exact: true }).fill('Available offline after a closed-app refresh.');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Connected');
+}
+async function offlineAndSaved(page) {
+  const status = page.locator('.sync-state');
+  await expect(status).toHaveAttribute('aria-label', 'Offline — notes stored on this device');
+  // Wait for local persistence (Saving… -> Offline), not server acknowledgement.
+  // An interrupted upload can legitimately remain pending until reconnection.
+  await expect(status).toHaveText('Offline');
 }
 try {
   adb('wait-for-device');
@@ -183,7 +194,7 @@ try {
     await page.getByRole('button', { name: 'Take a note…', exact: true }).click();
     await page.getByRole('textbox', { name: 'Note title', exact: true }).fill('Pending offline edit');
     await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Offline — notes stored on this device');
+    await offlineAndSaved(page);
     // A renderer can disappear without taking the native activity with it.
     // Recovery must need neither a tap nor a network connection, and must keep
     // an edit that has only been saved on this device.
@@ -316,17 +327,23 @@ try {
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(foregroundPageStart);
     await expect.poll(() => proxy.fault.hits).toBeGreaterThan(0);
     expect(installed().active).toBe(old);
+    await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Connected');
+    // Lose an update acknowledgement before disconnecting. The edit reaches
+    // the desktop, but must remain pending on Android until it reconnects.
+    proxy.fault.updateAck = true; proxy.fault.ackHits = 0;
     await page.getByRole('article', { name: 'Open note: Pending offline edit' }).click();
     const foregroundBody = page.getByRole('textbox', { name: 'Note text', exact: true });
     await foregroundBody.focus(); await foregroundBody.fill('Editing while a web update download is stalled');
     await expect(foregroundBody).toBeFocused();
     await expect(writer.getByRole('article', { name: 'Open note: Pending offline edit' })).toContainText('Editing while a web update download is stalled');
+    await expect.poll(() => proxy.fault.ackHits).toBeGreaterThan(0);
     network(false);
+    proxy.fault.updateAck = false;
     await foregroundBody.fill('Offline editing while a web update download fails');
     await expect(foregroundBody).toBeFocused();
     await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Offline — notes stored on this device');
-    record('foreground-update-download-never-blocked-editing', { installedRelease: old });
+    await offlineAndSaved(page);
+    record('foreground-update-download-never-blocked-editing', { installedRelease: old, syncStatus: await page.locator('.sync-state').getAttribute('title') });
     await android.close(); android = undefined; adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await killApp();
     proxy.fault.assets = false;
     adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
@@ -335,6 +352,9 @@ try {
     expect(adb('shell', `run-as ${pkg} ls files/web-releases`)).not.toContain('stage-');
     record('terminated-update-kept-complete-installed-release');
     network(true); await page.evaluate(() => window.StowShell.postMessage(JSON.stringify({ type: 'check-updates' })));
+    await expect(writer.getByRole('article', { name: 'Open note: Pending offline edit' })).toContainText('Offline editing while a web update download fails');
+    await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Connected');
+    record('foreground-offline-edit-synced-after-reconnect');
     await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeVisible({ timeout: 30000 });
     await page.getByRole('article', { name: 'Open note: Pending offline edit' }).click();
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'); await sleep(1000);
