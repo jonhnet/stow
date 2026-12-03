@@ -110,7 +110,7 @@ test('an account change preserves offline edits and never uploads them to the ne
     await expect(card(page, 'Pending A edit')).toBeVisible();
     await setUser(context, 'switch-b@example.test');
     await context.setOffline(false);
-    await expect(page.getByText(/account.*changed/i).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your account changed', exact: true })).toBeVisible();
     await expect(card(page, 'Pending A edit')).toHaveCount(0);
     await page.reload();
     await expect(page.locator('.sync-state')).toHaveAttribute('title', 'Connected');
@@ -145,7 +145,7 @@ test('a new account in another tab closes the previous account and its editor', 
     await expect(next.getByText(/signed-in account changed/)).toBeVisible();
     await next.getByRole('button', { name: 'Reload Stow', exact: true }).click();
     await expect(next.locator('.sync-state')).toHaveAttribute('title', 'Connected');
-    await expect(old.getByText(/account.*changed/i).first()).toBeVisible();
+    await expect(old.getByRole('heading', { name: 'Your account changed', exact: true })).toBeVisible();
     await expect(old.getByRole('dialog')).toHaveCount(0);
     await expect(card(old, 'Hidden on switch')).toHaveCount(0);
     await expect(card(next, 'Hidden on switch')).toHaveCount(0);
@@ -289,12 +289,29 @@ for (const denial of ['missing identity', 'login redirect', 'malformed session']
     }
     await expect(page.getByRole('button', { name: 'Take a note…', exact: true })).toHaveCount(0);
     await expect(card(page, 'Cached but locked')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Unable to open Stow', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your account changed', exact: true })).toHaveCount(0);
     await expect(page.getByText(/proxy|authentication|sign in/i).first()).toBeVisible();
     // Cache-first startup may already have opened the previous verified account.
     // A malformed response must hide it and must never select another vault.
     const opened = await page.evaluate(() => Reflect.get(window, 'stowOpenedDatabases') as string[]);
     expect(new Set(opened.filter(name => name.startsWith('stow-notes-'))).size).toBe(1);
     expect(await page.evaluate(async () => (await indexedDB.databases()).some(db => db.name?.startsWith('stow-notes-')))).toBe(true);
+  } finally { await context.close(); }
+});
+
+test('missing account metadata is an error, not evidence of a different account', async ({ browser }) => {
+  const context = await userContext(browser, 'missing-account-metadata@example.test');
+  try {
+    const page = await context.newPage(); await ready(page);
+    await note(page, 'Retained account', 'Retained local data');
+    const other = await context.newPage(); await other.goto(`${ORIGIN}/api/health`);
+    await other.evaluate(() => localStorage.removeItem('stow-account-v1'));
+    await expect(page.getByRole('heading', { name: 'Unable to open Stow', exact: true })).toBeVisible();
+    await expect(page.getByText('The saved account could not be verified.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your account changed', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Reload Stow', exact: true }).click();
+    await expect(card(page, 'Retained account')).toBeVisible();
   } finally { await context.close(); }
 });
 

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
-import { createNote, connected, card } from './support/sync-faults';
+import { createNote, connected, card, workerGate } from './support/sync-faults';
 const origin = 'http://localhost:4174';
 
 async function signal(page: Page, message: object) {
@@ -21,6 +21,60 @@ test.beforeEach(async ({ context }, info) => {
   await context.addInitScript(account => {
     Object.assign(window, { __STOW_SHELL__: { api: 1, version: 1, release: 'a'.repeat(64), account }, shellMessages: [], StowShell: { postMessage(message: string) { (window as any).shellMessages.push(JSON.parse(message)); } } });
   }, grant.account);
+});
+
+test('Android account recovery reloads the cached app offline after pending edits are saved', async ({ page, context }) => {
+  // Model WebHost's installed files: serve the same cached bundle on reload,
+  // while native API requests fail offline. Firefox's global offline mode blocks
+  // even intercepted navigation, which is unlike Android's local file loader.
+  const installed = new Map<string, Promise<{ body: Buffer; contentType: string; status: number }>>();
+  page.on('response', response => {
+    const url = new URL(response.url());
+    if (url.origin === origin && !url.pathname.startsWith('/native/')) installed.set(url.href,
+      response.body().then(body => ({ body, contentType: response.headers()['content-type'], status: response.status() })));
+  });
+  await workerGate(page);
+  await page.goto(origin); await connected(page); await createNote(page, 'Android recovery');
+  await context.setOffline(true);
+  await page.evaluate(() => { (window as any).syncWorkerGate.pause = true; });
+  await card(page, 'Android recovery').click();
+  const field = page.getByRole('textbox', { name: 'Note text', exact: true });
+  await field.focus(); await field.fill('Pending edit must survive the real reload.');
+  await expect.poll(() => page.evaluate(() => (window as any).syncWorkerGate.held)).toBeGreaterThan(0);
+  await page.route('**/native/api/session', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Invalid session response</html>' }));
+  await context.setOffline(false);
+  const reload = page.getByRole('button', { name: 'Reload Stow', exact: true });
+  await expect(reload).toBeDisabled();
+  await page.evaluate(() => { (window as any).syncWorkerGate.release(); });
+  await expect(reload).toBeEnabled();
+  // There is no new release to activate, and recovery must not need a network.
+  await signal(page, { type: 'updates', pending: null });
+  await page.unroute('**/native/api/session');
+  await Promise.all(installed.values());
+  await page.route(url => url.origin === origin && !url.pathname.startsWith('/native/'), async route => {
+    const asset = installed.get(route.request().url());
+    expect(asset, `Uncached Android asset: ${route.request().url()}`).toBeDefined();
+    await route.fulfill(await asset!);
+  });
+  await page.route('**/native/api/**', route => route.abort('internetdisconnected'));
+  let loads = 0; page.on('load', () => loads++);
+  await reload.click();
+  await expect.poll(() => loads).toBe(1);
+  await expect(card(page, 'Android recovery')).toContainText('Pending edit must survive the real reload.');
+  await expect(page.locator('.sync-state')).toHaveAttribute('title', /^Offline/);
+  expect(await updateChecks(page)).toBe(0);
+});
+
+test('Android compatibility recovery checks for a new bundle rather than reloading obsolete code', async ({ page }) => {
+  await page.goto(origin); await connected(page);
+  await page.clock.install();
+  await page.route('**/native/api/session', route => route.continue({ headers: { ...route.request().headers(), 'x-stow-sync-protocol': '0' } }));
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('alert', { name: 'Sync stopped' })).toBeVisible();
+  let loads = 0; page.on('load', () => loads++);
+  await page.clock.fastForward(6000);
+  await expect.poll(() => updateChecks(page)).toBe(1);
+  expect(loads).toBe(0);
 });
 
 test('a fresh Android installation reports foreground presence before any background worker runs', async ({ page, context }) => {

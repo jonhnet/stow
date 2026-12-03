@@ -102,6 +102,23 @@ test('shared images and history survive reference removal, re-add, and restoring
   } finally { await alice.context.close(); await guest.context.close(); }
 });
 
+test('a failed private and shared session shows one error without claiming an account change', async ({ browser }, info) => {
+  const alice = await participant(browser, `session-alice-${info.testId}`);
+  try {
+    await publish(alice.page, 'Session error'); await connected(alice.page);
+    let rejectPrivate = false;
+    await alice.page.route('**/api/session', route => rejectPrivate || route.request().headers()['x-stow-share']
+      ? route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Invalid session</html>' }) : route.continue());
+    const message = 'The server returned an invalid session. Check the authentication proxy, then reload Stow.';
+    await alice.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(card(alice.page, 'Session error').getByRole('status')).toHaveText(message);
+    rejectPrivate = true;
+    await alice.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(alice.page.getByRole('heading', { name: 'Unable to open Stow', exact: true })).toBeVisible();
+    await expect(alice.page.getByRole('alert').getByText(message, { exact: true })).toHaveCount(1);
+  } finally { await alice.context.close(); }
+});
+
 test('invalid links explain the error without opening an account, and a changed account cannot reuse shared offline storage', async ({ browser }, info) => {
   const alice = await participant(browser, `isolation-alice-${info.testId}`);
   try {

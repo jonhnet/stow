@@ -317,7 +317,7 @@ function Login({ onError, error }: { onError: (s: string) => void; error: string
 
 export default function App() {
   const installable = useInstallable();
-  const { notes, labels, status, ready, access, accessMessage, authMode, user, canReload, error, canUndo, canRedo, pending, localPending, images, syncRejection, signInRequired } = useStow();
+  const { notes, labels, status, ready, access, accessMessage, blockReason, authMode, user, canReload, error, canUndo, canRedo, pending, localPending, images, syncRejection, signInRequired } = useStow();
   const orderedLabels = useMemo(() => sortLabelsByRecentEdit(labels, notes), [labels, notes]);
   const [restored] = useState(restoredShellView);
   const [view, setView] = useState<View>(restored?.view ?? 'notes');
@@ -462,7 +462,7 @@ export default function App() {
   if (access !== 'ready') {
     if (access === 'locked' && authMode === 'password' && !shellConfig()) return <Login onError={notify} error={toast?.kind === 'error' ? toast.message : null} />;
     if (access === 'opening' && !accessMessage) return <><div className="loading-state" role="status" aria-label="Loading"><LoaderCircle size={28} className="spinning" aria-hidden="true" />{error && <p role="alert">{error}</p>}</div><ServerNotice /></>;
-    return <>{shellUpdates}<div className="login-wrap"><div className="login-card" role="alert"><div className="login-logo"><Logo size={34} /></div><h1>{access === 'opening' ? 'Stow' : signInRequired ? 'Sign in to Stow' : ready ? 'Your account changed' : 'Sign in to Stow'}</h1>{accessMessage && <p>{accessMessage}</p>}{error && <p>{error}</p>}{signInRequired && (authMode === 'proxy' || shellConfig()) ? <SignInButton /> : <button disabled={!canReload} onClick={() => void store.reloadAccount()}>Reload Stow</button>}{!canReload && <><p>Keep this tab open until your edits are saved on this device.</p><button onClick={() => store.exportCurrentNotes()}>Download vault backup</button></>}</div></div></>;
+    return <>{shellUpdates}<div className="login-wrap"><div className="login-card" role="alert"><div className="login-logo"><Logo size={34} /></div><h1>{access === 'opening' ? 'Stow' : access === 'blocked' ? blockReason === 'account-changed' ? 'Your account changed' : 'Unable to open Stow' : 'Sign in to Stow'}</h1>{accessMessage && <p>{accessMessage}</p>}{error && error !== accessMessage && <p>{error}</p>}{signInRequired && (authMode === 'proxy' || shellConfig()) ? <SignInButton /> : <button disabled={!canReload} onClick={() => void store.reloadAccount()}>Reload Stow</button>}{!canReload && <><p>Keep this tab open until your edits are saved on this device.</p><button onClick={() => store.exportCurrentNotes()}>Download vault backup</button></>}</div></div></>;
   }
   const navigate = (next: View) => { setView(next); setSelectedLabel(null); setSearch(''); setSelected(new Set()); if (window.innerWidth < 900) setSidebar(false); };
   const bulk = (patch: NoteMeta) => { changeNoteMeta([...selected], patch); setSelected(new Set()); };

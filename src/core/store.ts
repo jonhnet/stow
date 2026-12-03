@@ -1,5 +1,5 @@
 import { downloadText } from '../download';
-import { reloadStow } from '../reload';
+import { reloadForUpdate, reloadStow } from '../reload';
 import { stowFetch, networkUrl } from './shell';
 import { collectionStore, landingReference, type SharingActions } from './collection-store';
 import { capability, type SharedReference } from './shared-note';
@@ -27,10 +27,12 @@ import type { HistoryBoundary, HistoryPage, SavedVersion, HistoryExport } from '
 import { startupAccount, startupCount, startupMark } from './startup-diagnostics';
 
 type Access = 'opening' | 'ready' | 'locked' | 'blocked';
+type BlockReason = 'account-changed' | 'error';
 export interface Snapshot {
   notes: Note[]; labels: Label[]; historyVersion: number; status: SyncStatus; ready: boolean;
   access: Access; authMode?: AuthMode; user?: string; canReload: boolean;
   error: string | null; historyError: string | null; accessMessage: string | null;
+  blockReason?: BlockReason;
   canUndo: boolean; canRedo: boolean; pending: number; localPending: number;
   images: ImageProgress;
   syncRejection: SyncRejection | null; automaticReload: boolean;
@@ -58,6 +60,7 @@ export class StowStore {
   private access: Access = 'opening';
   private authMode?: AuthMode;
   private accessMessage: string | null = null;
+  private blockReason?: BlockReason;
   private listeners = new Set<() => void>();
   private status: SyncStatus = 'connecting';
   private ready = false;
@@ -165,12 +168,14 @@ export class StowStore {
     window.addEventListener('storage', event => {
       if (this.shared && event.key === ACCOUNT_KEY && this.account) {
         const primary = cachedAccount();
-        if (primary && primary.vaultId !== this.account.principalId) this.block('The signed-in account changed. Reload before editing this shared note.');
+        if (primary && primary.vaultId !== this.account.principalId) this.block('The signed-in account changed. Reload before editing this shared note.', 'account-changed');
       }
       if (event.key !== this.accountKey && event.key !== null) return;
       if (!this.account || this.access === 'blocked') return;
       try {
-        if (this.cachedAccount()?.vaultId !== this.account.vaultId) this.block('The account changed in another tab. Your edits remain in this account’s local vault. Reload to open the current account.');
+        const account = this.cachedAccount();
+        if (account && account.vaultId !== this.account.vaultId) this.block('The account changed in another tab. Your edits remain in this account’s local vault. Reload to open the current account.', 'account-changed');
+        else if (!account) this.block('The saved account could not be verified. Your edits remain in this account’s local vault. Reload to verify the account.');
       } catch (error) { this.block(error instanceof Error ? error.message : 'Could not verify the account in this browser.'); }
     });
     // Also catch a proxy account change while the original WebSocket stays open.
@@ -232,7 +237,7 @@ export class StowStore {
       membershipVersion: this.membershipVersion,
       signInRequired: this.signInRequired,
       status: this.status, ready: this.ready, access: this.access, authMode: this.authMode,
-      user: visible ? this.account?.user : undefined, accessMessage: this.accessMessage,
+      user: visible ? this.account?.user : undefined, accessMessage: this.accessMessage, blockReason: this.blockReason,
       error: this.localError ?? this.imageError ?? this.error, historyError: visible ? this.historyError : null,
       canReload: this.isolationComplete && this.localPending === 0 && this.imageWrites === 0 && !this.localError,
       syncRejection: this.syncRejection, automaticReload: this.updateReload?.automatic ?? false,
@@ -304,11 +309,12 @@ export class StowStore {
     this.refresh(); this.scheduleReconnect();
   }
 
-  private block(message: string) {
+  private block(message: string, reason: BlockReason = 'error') {
     this.signInRequired = false;
     this.updateReload?.stop(); this.updateReload = undefined; this.syncRejection = null;
     this.vault.finishEdit();
     this.access = 'blocked';
+    this.blockReason = reason;
     this.accessMessage = message;
     this.status = 'locked';
     clearTimeout(this.retry); clearTimeout(this.imageTimer);
@@ -337,8 +343,13 @@ export class StowStore {
       await response.body?.cancel();
       throw new ServerUnavailableError(`The server is temporarily unavailable (HTTP ${response.status}). Retrying…`);
     }
+    // Fetch resolves at the headers. Reading the body can still time out or
+    // disconnect; that must preserve the same offline access as a failed fetch.
+    let body: string;
+    try { body = await response.text(); }
+    catch { throw new NetworkError('Could not read the server response.'); }
     let value: unknown;
-    try { value = await response.json(); }
+    try { value = JSON.parse(body); }
     catch { throw new SessionError('The server returned an invalid session. Check the authentication proxy, then reload Stow.'); }
     startupMark('session-json');
     const payload = value as { authenticated?: unknown; required?: unknown; authMode?: unknown; error?: unknown; syncRejection?: unknown } | null;
@@ -397,7 +408,7 @@ export class StowStore {
       signal: this.accountAbort.signal,
       onAuthError: (message, status) => {
         if (!this.shared && status !== 409) this.pauseForSignIn();
-        else this.block(message);
+        else this.block(message, status === 409 ? 'account-changed' : 'error');
       },
       onError: message => { this.imageError = message; this.refresh(); },
       onChange: () => this.refresh(),
@@ -479,7 +490,7 @@ export class StowStore {
       this.authMode = account.authMode;
       if (this.account && (this.account.vaultId !== account.vaultId || this.account.principalId !== account.principalId)) {
         this.rememberAccount(account);
-        this.block('Your signed-in account changed. Your edits remain in the previous account’s local vault. Reload to open the current account.');
+        this.block('Your signed-in account changed. Your edits remain in the previous account’s local vault. Reload to open the current account.', 'account-changed');
         return;
       }
       this.signInRequired = false;
@@ -654,7 +665,7 @@ export class StowStore {
     if (rejection.action === 'reload') this.updateReload = new IdleUpdateReload(account.vaultId, rejection.target, {
       safe: () => (this.reloadBarrier?.safe() ?? true) && this.isolationComplete && !this.parked && !this.composing && this.access !== 'blocked' && this.access !== 'locked' && this.localPending === 0 && this.imageWrites === 0 && !this.localError,
       save: () => this.reloadBarrier?.save() ?? this.saveBeforeReload(),
-      reload: reloadStow,
+      reload: reloadForUpdate,
       failed: () => this.refresh(),
     });
     this.refresh();
@@ -740,7 +751,7 @@ export class StowStore {
     const result = await response.json();
     if (response.status === 409 && result.code === 'vault_mismatch') {
       const message = 'The active account changed. Reload Stow before managing storage.';
-      this.block(message);
+      this.block(message, 'account-changed');
       throw new Error(message);
     }
     if (!response.ok) throw new Error(result.error || 'Could not update server storage.');
