@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util';
 import path from 'node:path';
 import sharp from 'sharp';
 import { faultProxy } from './proxy.mjs';
+import { rootAndWait } from './adb-root.mjs';
 
 const { values } = parseArgs({ options: { serial: { type: 'string', default: 'emulator-5580' }, observe: { type: 'string', default: '0' } } });
 if (!/^emulator-\d+$/.test(values.serial)) throw new Error('Use an isolated emulator.');
@@ -97,6 +98,11 @@ async function offlineAndSaved(page) {
   // Wait for local persistence (Saving… -> Offline), not server acknowledgement.
   // An interrupted upload can legitimately remain pending until reconnection.
   await expect(status).toHaveText('Offline');
+}
+const cleanupErrors = [];
+async function cleanup(name, action) {
+  try { await action(); }
+  catch (error) { cleanupErrors.push(error); record('cleanup-failed', { name, error: String(error) }); }
 }
 try {
   adb('wait-for-device');
@@ -421,7 +427,7 @@ try {
     adb('wait-for-device');
     await expect.poll(() => adb('shell', 'getprop', 'sys.boot_completed'), { timeout: 120000, intervals: [1000] }).toBe('1');
     expect(adb('shell', 'cat', '/proc/sys/kernel/random/boot_id')).not.toBe(previousBoot);
-    adb('root'); adb('wait-for-device');
+    await rootAndWait(adb);
     adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'); adb('shell', 'wm', 'dismiss-keyguard');
     // ADB reverse is gone across reboot; assert unreachable before the launch.
     adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`); page = await attach();
@@ -447,7 +453,18 @@ try {
     const renderers = adb('shell', 'ps', '-A', '-o', 'PID,NAME').split('\n')
       .filter(line => /webview:sandboxed_process/.test(line)).map(line => line.trim().split(/\s+/)[0]);
     expect(renderers).toHaveLength(1);
+    await page.evaluate(() => {
+      window.stowTestHidden = false;
+      window.addEventListener('stow-shell', function hidden(event) {
+        if (event.detail.type !== 'hidden') return;
+        window.stowTestHidden = true; window.removeEventListener('stow-shell', hidden);
+      });
+    });
     adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+    // Input delivery does not wait for onPause. Kill only after Android has
+    // sent its native hidden event; WebView document.visibilityState can stay
+    // visible even while the activity is in the background.
+    await expect.poll(() => page.evaluate(() => window.stowTestHidden)).toBe(true);
     adb('shell', 'kill', '-9', renderers[0]);
     await expect.poll(() => workState().events.some(event => event.message === 'renderer recovery requested; visible=false'), { timeout: 10000 }).toBe(true);
     expect(workState().events.some(event => event.message.startsWith('renderer exited: role=foreground; didCrash=false;'))).toBe(true);
@@ -569,14 +586,22 @@ try {
   report.passed = true;
 } catch (error) {
   record('FAILED', { error: String(error), stack: error.stack });
-  writeFileSync(path.join(trial, 'failure.png'), execFileSync('adb', ['-s', values.serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 16 * 1024 * 1024 }));
-  writeFileSync(path.join(trial, 'activity-log.txt'), adb('logcat', '-d', '-s', 'ActivityTaskManager:I'));
+  await cleanup('failure screenshot', () => writeFileSync(path.join(trial, 'failure.png'), execFileSync('adb', ['-s', values.serial, 'exec-out', 'screencap', '-p'], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 })));
+  await cleanup('activity log', () => writeFileSync(path.join(trial, 'activity-log.txt'), adb('logcat', '-d', '-s', 'ActivityTaskManager:I')));
   throw error;
 }
 finally {
-  for (const name of disabledPackages) adb('shell', 'pm', 'enable', name);
-  network(true); adb('shell', 'dumpsys', 'deviceidle', 'unforce'); adb('shell', 'dumpsys', 'battery', 'reset');
-  await android?.close(); await remote?.close(); proxy.close(); server.stdin.end('{"op":"close"}\n');
-  writeFileSync(path.join(trial, 'logcat.txt'), adb('logcat', '-d', '-s', 'StowRefresh:I', 'StowWeb:I', 'StowControl:E', 'AndroidRuntime:E'));
-  record('finished', { passed: !!report.passed, directory: trial });
+  for (const name of disabledPackages) await cleanup(`restore ${name}`, () => adb('shell', 'pm', 'enable', name));
+  await cleanup('restore network', () => network(true));
+  await cleanup('restore Doze', () => adb('shell', 'dumpsys', 'deviceidle', 'unforce'));
+  await cleanup('restore battery', () => adb('shell', 'dumpsys', 'battery', 'reset'));
+  await cleanup('close Android handle', () => android?.close());
+  await cleanup('close desktop browser', () => remote?.close());
+  await cleanup('close proxy', () => proxy.close());
+  await cleanup('close server', () => server.stdin.end('{"op":"close"}\n'));
+  await cleanup('logcat', () => writeFileSync(path.join(trial, 'logcat.txt'), adb('logcat', '-d', '-s', 'StowRefresh:I', 'StowWeb:I', 'StowControl:E', 'AndroidRuntime:E')));
+  record('finished', { passed: !!report.passed && !cleanupErrors.length, directory: trial });
+  // Teardown must not hide the original failure, but must fail a passing run
+  // if it could not restore the emulator or release the test resources.
+  if (report.passed && cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Android test cleanup failed');
 }

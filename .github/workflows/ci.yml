@@ -140,8 +140,7 @@ jobs:
             sleep 2
           done
           test "$("$sdk/platform-tools/adb" -s emulator-5580 shell getprop sys.boot_completed | tr -d '\r')" = 1
-          "$sdk/platform-tools/adb" -s emulator-5580 root
-          "$sdk/platform-tools/adb" -s emulator-5580 wait-for-device
+          PATH="$sdk/platform-tools:$PATH" node tests/android-shell/adb-root.mjs emulator-5580
           "$sdk/platform-tools/adb" -s emulator-5580 shell input keyevent KEYCODE_WAKEUP
           "$sdk/platform-tools/adb" -s emulator-5580 shell wm dismiss-keyguard
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
